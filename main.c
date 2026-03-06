@@ -12,6 +12,8 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <dirent.h>
+#include <limits.h>
 #include <time.h>
 #include <unistd.h>
 #include <wayland-client.h>
@@ -29,6 +31,10 @@
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 #include "wlr-screencopy-unstable-v1-client-protocol.h"
 #include "ext-session-lock-v1-client-protocol.h"
+
+#if HAVE_FINGERPRINT
+#	include "fingerprint/fingerprint.h"
+#endif
 
 // returns a positive integer in milliseconds
 static uint32_t parse_seconds(const char *seconds) {
@@ -815,6 +821,63 @@ static char *join_args(char **argv, int argc) {
 	return res;
 }
 
+// Return true if a file is a candidate for a background image.
+static bool random_image_filter(const char *path) {
+	struct stat stat_buffer;
+	if (stat(path, &stat_buffer) == -1) {
+		return false;
+	}
+	if (S_ISREG(stat_buffer.st_mode)) {
+		// Consider only regular files, excluding directories etc.
+		return true;
+	}
+	return false;
+}
+
+// If the argument is a directory, choose a random file from it and
+// return the path. If it is not a directory or it is empty, return NULL.
+static char *choose_random_image(const char *directory) {
+	DIR *dir = opendir(directory);
+	if (dir != NULL) {
+		struct dirent *entry;
+		size_t file_count = 0;
+
+		// Get the number of files in the directory.
+		// Paths can be longer than PATH_MAX, so this might fail.
+		char path_buffer[PATH_MAX];
+		while ((entry = readdir(dir)) != NULL) {
+			snprintf(path_buffer, PATH_MAX, "%s/%s", directory, entry->d_name);
+			if (random_image_filter(path_buffer)) {
+				++file_count;
+			}
+		}
+
+		if (file_count == 0) {
+			// We must return here, because modulo will fail otherwise.
+			return NULL;
+		}
+
+		// Select random file.
+		size_t selected_file = rand() % file_count;
+		rewinddir(dir);
+		size_t i = 0;
+		while ((entry = readdir(dir)) != NULL) {
+			snprintf(path_buffer, PATH_MAX, "%s/%s", directory, entry->d_name);
+			if (!random_image_filter(path_buffer)) {
+				continue;
+			}
+			if (i == selected_file) {
+				char *path = malloc(strlen(path_buffer)+1);
+				strcpy(path, path_buffer);
+				return path;
+			}
+			++i;
+		}
+		closedir(dir);
+	}
+	return NULL;
+}
+
 static void load_image(char *arg, struct swaylock_state *state) {
 	// [[<output>]:]<path>
 	struct swaylock_image *image = calloc(1, sizeof(struct swaylock_image));
@@ -862,6 +925,13 @@ static void load_image(char *arg, struct swaylock_state *state) {
 		free(image->path);
 		image->path = join_args(p.we_wordv, p.we_wordc);
 		wordfree(&p);
+	}
+
+	// If path is pointing to a directory, choose random image from it.
+	char* path = choose_random_image(image->path);
+	if (path != NULL) {
+		free(image->path);
+		image->path = path;
 	}
 
 	// Load the actual image
@@ -982,6 +1052,7 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
 		LO_GRACE,
 		LO_GRACE_NO_MOUSE,
 		LO_GRACE_NO_TOUCH,
+		LO_FINGERPRINT_ON_DEMAND,
 	};
 
 	static struct option long_options[] = {
@@ -997,6 +1068,9 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
 		{"disable-caps-lock-text", no_argument, NULL, 'L'},
 		{"indicator-caps-lock", no_argument, NULL, 'l'},
 		{"line-uses-inside", no_argument, NULL, 'n'},
+#if HAVE_FINGERPRINT
+		{"fingerprint", no_argument, NULL, 'p'},
+#endif
 		{"line-uses-ring", no_argument, NULL, 'r'},
 		{"scaling", required_argument, NULL, 's'},
 		{"tiling", no_argument, NULL, 'T'},
@@ -1062,6 +1136,9 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
 		{"grace", required_argument, NULL, LO_GRACE},
 		{"grace-no-mouse", no_argument, NULL, LO_GRACE_NO_MOUSE},
 		{"grace-no-touch", no_argument, NULL, LO_GRACE_NO_TOUCH},
+#if HAVE_FINGERPRINT
+		{"fingerprint-on-demand", no_argument, NULL, 'P'},
+#endif
 		{0, 0, 0, 0}
 	};
 
@@ -1106,6 +1183,13 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
 			"Disable the Caps Lock text.\n"
 		"  -l, --indicator-caps-lock        "
 			"Show the current Caps Lock state also on the indicator.\n"
+#if HAVE_FINGERPRINT
+		"  -p, --fingerprint                "
+			"Enable fingerprint scanning. Fprint is required.\n"
+		"  -P, --fingerprint-on-demand      "
+			"Use this for external scanners that only work for ~2 minutes.\n"
+			"                               Press C-u or ESC to start the scanner.\n"
+#endif
 		"  -s, --scaling <mode>             "
 			"Image scaling mode: stretch, fill, fit, center, tile, solid_color.\n"
 		"  -T, --tiling                     "
@@ -1227,7 +1311,7 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
 	optind = 1;
 	while (1) {
 		int opt_idx = 0;
-		c = getopt_long(argc, argv, "c:deFfhi:SkKLlnrs:tuvC:", long_options,
+		c = getopt_long(argc, argv, "c:deFfhi:SkKLlnpPrs:tuvC:", long_options,
 				&opt_idx);
 		if (c == -1) {
 			break;
@@ -1274,6 +1358,13 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
 				state->args.screenshots = true;
 			}
 			break;
+#if HAVE_FINGERPRINT
+		case 'p':
+			if (state) {
+				state->args.fingerprint = true;
+			}
+			break;
+#endif
 		case 'k':
 			if (state) {
 				state->args.show_keyboard_layout = true;
@@ -1656,6 +1747,14 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
 				state->args.password_grace_no_touch = true;
 			}
 			break;
+#if HAVE_FINGERPRINT
+		case 'P':
+			if (state) {
+				state->args.fingerprint = true;
+				state->args.fingerprint_on_demand = true;
+			}
+			break;
+#endif
 		default:
 			fprintf(stderr, "%s", usage);
 			return 1;
@@ -1785,6 +1884,17 @@ static void term_in(int fd, short mask, void *data) {
 	state.run_display = false;
 }
 
+#if HAVE_FINGERPRINT
+static void check_fingerprint(void *d) {
+	struct FingerprintState *fingerprint_state = d;
+	if (fingerprint_verify(fingerprint_state)) {
+		state.run_display = false;
+	}
+
+	loop_add_timer(state.eventloop, 300, check_fingerprint, fingerprint_state);
+}
+#endif
+
 // Check for --debug 'early' we also apply the correct loglevel
 // to the forked child, without having to first proces all of the
 // configuration (including from file) before forking and (in the
@@ -1847,6 +1957,7 @@ int main(int argc, char **argv) {
 		.datestr = strdup("%a, %x"),
 		.allow_fade = true,
 		.password_grace_period = 0,
+		.fingerprint = false,
 
 		.text_cleared = strdup("Cleared"),
 		.text_caps_lock = strdup("Caps Lock"),
@@ -2011,6 +2122,19 @@ int main(int argc, char **argv) {
 
 	loop_add_timer(state.eventloop, 1000, timer_render, &state);
 
+#if HAVE_FINGERPRINT
+	struct FingerprintState fingerprint_state;
+	if (state.args.fingerprint) {
+		fingerprint_init(&fingerprint_state, &state);
+		if (state.args.fingerprint_on_demand) {
+			fingerprint_state.active = FALSE;
+			state.fingerprint_active = &fingerprint_state.active;
+		}
+		loop_add_timer(state.eventloop, 100, check_fingerprint,
+			&fingerprint_state);
+	}
+#endif
+
 	if (state.args.fade_in) {
 		loop_add_timer(state.eventloop, state.args.fade_in, end_allow_fade_period, &state);
 	}
@@ -2044,6 +2168,12 @@ int main(int argc, char **argv) {
 		ext_session_lock_v1_unlock_and_destroy(state.ext_session_lock_v1);
 		wl_display_roundtrip(state.display);
 	}
+
+#if HAVE_FINGERPRINT
+	if (state.args.fingerprint) {
+		fingerprint_deinit(&fingerprint_state);
+	}
+#endif
 
 	free(state.args.font);
 	return 0;

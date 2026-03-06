@@ -2,6 +2,7 @@
 #define _SWAYLOCK_H
 #include <stdbool.h>
 #include <stdint.h>
+#include <glib.h>
 #include <wayland-client.h>
 #include "background-image.h"
 #include "cairo.h"
@@ -20,6 +21,7 @@ enum auth_state {
 	AUTH_STATE_VALIDATING,
 	AUTH_STATE_INVALID,
 	AUTH_STATE_GRACE,
+	AUTH_STATE_FINGERPRINT,
 };
 
 struct swaylock_colorset {
@@ -81,6 +83,8 @@ struct swaylock_args {
 	uint32_t password_grace_period;
 	bool password_grace_no_mouse;
 	bool password_grace_no_touch;
+	bool fingerprint;
+	bool fingerprint_on_demand;
 
 	char *text_cleared;
 	char *text_caps_lock;
@@ -119,6 +123,8 @@ struct swaylock_state {
 	bool run_display;
 	struct ext_session_lock_manager_v1 *ext_session_lock_manager_v1;
 	struct ext_session_lock_v1 *ext_session_lock_v1;
+	char *fingerprint_msg;
+	gboolean *fingerprint_active; /* points into FingerprintState; set TRUE to start scanning */
 };
 
 struct swaylock_surface {
