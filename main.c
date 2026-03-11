@@ -29,6 +29,10 @@
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 #include "wlr-screencopy-unstable-v1-client-protocol.h"
 #include "ext-session-lock-v1-client-protocol.h"
+#include "config.h"
+#if HAVE_FINGERPRINT
+#include "fingerprint/fingerprint.h"
+#endif
 
 // returns a positive integer in milliseconds
 static uint32_t parse_seconds(const char *seconds) {
@@ -982,6 +986,7 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
 		LO_GRACE,
 		LO_GRACE_NO_MOUSE,
 		LO_GRACE_NO_TOUCH,
+		LO_FINGERPRINT,
 	};
 
 	static struct option long_options[] = {
@@ -1062,6 +1067,7 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
 		{"grace", required_argument, NULL, LO_GRACE},
 		{"grace-no-mouse", no_argument, NULL, LO_GRACE_NO_MOUSE},
 		{"grace-no-touch", no_argument, NULL, LO_GRACE_NO_TOUCH},
+		{"fingerprint", no_argument, NULL, LO_FINGERPRINT},
 		{0, 0, 0, 0}
 	};
 
@@ -1220,6 +1226,8 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
 			"Apply a custom effect from a shared object or C source file.\n"
 		"  --time-effects                   "
 			"Measure the time it takes to run each effect.\n"
+		"  --fingerprint                    "
+			"Enable fingerprint authentication via fprintd (simultaneous with password).\n"
 		"\n"
 		"All <color> options are of the form <rrggbb[aa]>.\n";
 
@@ -1656,6 +1664,11 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
 				state->args.password_grace_no_touch = true;
 			}
 			break;
+		case LO_FINGERPRINT:
+			if (state) {
+				state->args.fingerprint = true;
+			}
+			break;
 		default:
 			fprintf(stderr, "%s", usage);
 			return 1;
@@ -1774,6 +1787,40 @@ static void comm_in(int fd, short mask, void *data) {
 		damage_state(&state);
 	}
 }
+
+#if HAVE_FINGERPRINT
+static void fingerprint_in(int fd, short mask, void *data) {
+	struct fingerprint_state *fp = data;
+	struct fp_message msg;
+	while (fingerprint_read_event(fp, &msg)) {
+		switch (msg.event) {
+		case FP_EVENT_MATCH:
+			state.run_display = false;
+			return;
+		case FP_EVENT_NO_MATCH:
+			++state.failed_attempts;
+			__attribute__((fallthrough));
+		case FP_EVENT_STARTED:
+		case FP_EVENT_RETRY:
+			snprintf(state.fingerprint_msg, sizeof(state.fingerprint_msg),
+				"%s", msg.detail);
+			if (state.auth_state != AUTH_STATE_INPUT &&
+					state.auth_state != AUTH_STATE_BACKSPACE &&
+					state.auth_state != AUTH_STATE_VALIDATING) {
+				state.auth_state = AUTH_STATE_FINGERPRINT;
+			}
+			damage_state(&state);
+			break;
+		case FP_EVENT_ERROR:
+			swaylock_log(LOG_ERROR, "Fingerprint: %s", msg.detail);
+			snprintf(state.fingerprint_msg, sizeof(state.fingerprint_msg),
+				"%s", msg.detail);
+			damage_state(&state);
+			break;
+		}
+	}
+}
+#endif
 
 static void timer_render(void *data) {
 	struct swaylock_state *state = (struct swaylock_state *)data;
@@ -2009,6 +2056,27 @@ int main(int argc, char **argv) {
 	loop_add_fd(state.eventloop, sigusr_fds[0], POLLIN, term_in, NULL);
 	signal(SIGUSR1, do_sigusr);
 
+#if HAVE_FINGERPRINT
+	struct fingerprint_state fp_state = {0};
+	if (state.args.fingerprint) {
+		int fp_fd = fingerprint_init(&fp_state);
+		if (fp_fd >= 0) {
+			loop_add_fd(state.eventloop, fp_fd, POLLIN,
+				fingerprint_in, &fp_state);
+			swaylock_log(LOG_DEBUG, "Fingerprint authentication enabled");
+			snprintf(state.fingerprint_msg, sizeof(state.fingerprint_msg),
+				"Touch sensor");
+			if (state.auth_state != AUTH_STATE_GRACE) {
+				state.auth_state = AUTH_STATE_FINGERPRINT;
+			}
+		} else {
+			swaylock_log(LOG_ERROR,
+				"Fingerprint init failed, continuing with password only");
+			state.args.fingerprint = false;
+		}
+	}
+#endif
+
 	loop_add_timer(state.eventloop, 1000, timer_render, &state);
 
 	if (state.args.fade_in) {
@@ -2044,6 +2112,12 @@ int main(int argc, char **argv) {
 		ext_session_lock_v1_unlock_and_destroy(state.ext_session_lock_v1);
 		wl_display_roundtrip(state.display);
 	}
+
+#if HAVE_FINGERPRINT
+	if (state.args.fingerprint) {
+		fingerprint_destroy(&fp_state);
+	}
+#endif
 
 	free(state.args.font);
 	return 0;

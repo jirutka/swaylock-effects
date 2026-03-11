@@ -87,10 +87,15 @@ foreach xml : client_protocols
 	protos_src += wayland_scanner_client.process(xml)
 endforeach
 
+gio_dep = dependency('gio-2.0', version: '>=2.50.0', required: get_option('fingerprint'))
+glib_dep = dependency('glib-2.0', version: '>=2.50.0', required: get_option('fingerprint'))
+have_fingerprint = gio_dep.found() and glib_dep.found()
+
 conf_data = configuration_data()
 conf_data.set_quoted('SYSCONFDIR', get_option('prefix') / get_option('sysconfdir'))
 conf_data.set_quoted('SWAYLOCK_VERSION', version)
 conf_data.set10('HAVE_GDK_PIXBUF', gdk_pixbuf.found())
+conf_data.set10('HAVE_FINGERPRINT', have_fingerprint)
 
 subdir('include')
 
@@ -130,6 +135,13 @@ else
 	warning('You must do this manually post-install: chmod a+s /path/to/swaylock')
 	sources += ['shadow.c']
 	dependencies += [crypt]
+endif
+
+if have_fingerprint
+	sources += ['fingerprint/fingerprint.c']
+	dependencies += [gio_dep, glib_dep]
+	thread_dep = dependency('threads')
+	dependencies += [thread_dep]
 endif
 
 swaylock_inc = include_directories('include')

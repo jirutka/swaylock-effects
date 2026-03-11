@@ -49,7 +49,11 @@ static void append_ch(struct swaylock_password *pw, uint32_t codepoint) {
 static void clear_indicator(void *data) {
 	struct swaylock_state *state = data;
 	state->clear_indicator_timer = NULL;
-	state->auth_state = AUTH_STATE_IDLE;
+	if (state->args.fingerprint && state->fingerprint_msg[0]) {
+		state->auth_state = AUTH_STATE_FINGERPRINT;
+	} else {
+		state->auth_state = AUTH_STATE_IDLE;
+	}
 	damage_state(state);
 }
 

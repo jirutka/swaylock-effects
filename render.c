@@ -207,7 +207,11 @@ void render_frame(struct swaylock_surface *surface) {
 		state->args.show_indicator && (state->auth_state != AUTH_STATE_IDLE ||
 			state->args.indicator_idle_visible);
 
+	bool fingerprint_visible = state->args.fingerprint && state->fingerprint_msg[0];
+
 	if (state->args.indicator ||
+			state->auth_state == AUTH_STATE_FINGERPRINT ||
+			fingerprint_visible ||
 			(upstream_show_indicator && state->auth_state != AUTH_STATE_GRACE)) {
 		// Draw indicator image
 		cairo_surface_t *image = state->indicator_image;
@@ -274,6 +278,16 @@ void render_frame(struct swaylock_surface *surface) {
 		case AUTH_STATE_CLEAR:
 			text = state->args.text_cleared;
 			break;
+		case AUTH_STATE_FINGERPRINT:
+			if (state->args.clock) {
+				timetext(surface, &text_l1, &text_l2);
+				if (state->fingerprint_msg[0]) {
+					text_l2 = state->fingerprint_msg;
+				}
+			} else if (state->fingerprint_msg[0]) {
+				text = state->fingerprint_msg;
+			}
+			break;
 		case AUTH_STATE_INPUT:
 		case AUTH_STATE_INPUT_NOP:
 		case AUTH_STATE_BACKSPACE:
@@ -308,8 +322,14 @@ void render_frame(struct swaylock_surface *surface) {
 			}
 			break;
 		default:
-			if (state->args.clock)
+			if (state->args.clock) {
 				timetext(surface, &text_l1, &text_l2);
+				if (state->args.fingerprint && state->fingerprint_msg[0]) {
+					text_l2 = state->fingerprint_msg;
+				}
+			} else if (state->args.fingerprint && state->fingerprint_msg[0]) {
+				text = state->fingerprint_msg;
+			}
 			break;
 		}
 
@@ -468,6 +488,7 @@ void render_frame(struct swaylock_surface *surface) {
 				new_width = extents.width + 2 * box_padding;
 			}
 		}
+
 	}
 
 	// Ensure buffer size is multiple of buffer scale - required by protocol
