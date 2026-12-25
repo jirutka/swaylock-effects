@@ -627,7 +627,9 @@ static void handle_screencopy_frame_ready(void *data,
 		surface->screencopy.image->cairo_surface = image;
 		if (state->args.screenshots) {
 			swaylock_log(LOG_DEBUG, "Loaded screenshot for output %s", surface->output_name);
-			wl_list_insert(&state->images, &surface->screencopy.image->link);
+			if (surface->screencopy.image->link.next == NULL) {
+				wl_list_insert(&state->images, &surface->screencopy.image->link);
+			}
 		}
 	}
 
